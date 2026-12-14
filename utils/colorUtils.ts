@@ -1,3 +1,4 @@
+import { designPresets, presetFor } from './harmonies.js';
 import { ThemeTokens, GenerationMode, ColorFormat, LockedColors } from '../types.js';
 import {
   generateTheme as paletteEngineGenerateTheme,
@@ -7,7 +8,7 @@ import {
 } from './paletteEngine.js';
 import { toOklch, toHex, clampToSRGBGamut, rgbToHex, hueDifference } from './oklch.js';
 import { selectForeground, selectForegroundHex, contrastRatio, adjustForContrast } from './contrast.js';
-import { evaluateDualPalette, selectBestPalette, type PaletteCandidate, type ScoredPalette } from './scoringEngine.js';
+import { evaluateDualPalette, selectBestPalette, type ScoredPalette } from './scoringEngine.js';
 
 // --- Conversions ---
 
@@ -1047,16 +1048,22 @@ function enforceCompanionParity(
     let targetMax = Math.max(0.001, maxGamutChromaAt(companionL, companionColor.H));
     const sourceRelative = anchorColor.C / sourceMax;
 
-    // If companion lightness is too close to a gamut edge for the anchor chroma,
-    // nudge it toward a safer range to preserve color identity.
-    const desiredIdentityC = anchorColor.C * 0.9;
-    if (targetMax < desiredIdentityC) {
-      if (companionL > 0.6) {
-        companionL = Math.max(0.58, companionL - 0.12 * strength);
-      } else if (companionL < 0.28) {
-        companionL = Math.min(0.34, companionL + 0.1 * strength);
-      }
-      targetMax = Math.max(0.001, maxGamutChromaAt(companionL, companionColor.H));
+    // Measure the actual hex output. The gamut search permits small RGB
+    // clipping, so its nominal maximum can overstate available chroma.
+    const renderedChroma = (L: number, C: number) =>
+      toOklch(toHex({ L, C, H: companionColor.H })).C;
+    const direction = companionL > 0.6 ? -1 : companionL < 0.28 ? 1 : 0;
+    let available = renderedChroma(companionL, targetMax);
+    // Stop as soon as the companion can carry the color. A fixed jump
+    // can collapse a blue accent onto the primary on dark surfaces.
+    for (let step = 0; direction && step < 10 && available < anchorColor.C * 0.94; step++) {
+      const trialL = companionL + direction * 0.01 * strength;
+      const trialMax = maxGamutChromaAt(trialL, companionColor.H);
+      const trialChroma = renderedChroma(trialL, trialMax);
+      if (trialChroma <= available) break;
+      companionL = trialL;
+      targetMax = trialMax;
+      available = trialChroma;
     }
 
     const targetByRelative = targetMax * sourceRelative;
@@ -1105,9 +1112,10 @@ function enforceCompanionParity(
 
 // --- Theme Builder ---
 
-const CANDIDATE_HUE_JITTERS = [0, -6, 6, -12, 12];
-const CANDIDATE_CHROMAS = [0.11, 0.18];
-const NEARBY_HARMONIES: GenerationMode[] = ['analogous', 'compound', 'split-complementary'];
+// With no supplied seed, also try another hue family. Changing seed chroma
+// alone often rounds to the same color near the boundary of sRGB.
+const CANDIDATE_HUE_JITTERS = [-6, 6, -15, 15, -42, 42];
+const PRESET_MODES = Object.keys(designPresets) as (keyof typeof designPresets)[];
 
 function buildSearchCandidates(
   masterSeed: string,
@@ -1122,34 +1130,18 @@ function buildSearchCandidates(
 
   const hue = toOklch(masterSeed).H;
   for (const jitter of CANDIDATE_HUE_JITTERS) {
-    if (jitter === 0) continue;
     specs.push({ seed: seedFromHue((hue + jitter + 360) % 360), mode: resolvedHarmony });
   }
-  for (const chroma of CANDIDATE_CHROMAS) {
-    specs.push({ seed: seedFromHue(hue, chroma), mode: resolvedHarmony });
-  }
   if (userMode === 'random') {
-    for (const nearby of NEARBY_HARMONIES) {
-      if (nearby !== resolvedHarmony) {
-        specs.push({ seed: masterSeed, mode: nearby });
-      }
+    // Try two design compositions alongside the requested hue family.
+    // Rotate the pair by seed so one harmony cannot dominate every shuffle.
+    const start = parseInt(masterSeed.slice(1), 16) % PRESET_MODES.length;
+    for (const offset of [0, 1]) {
+      const mode = PRESET_MODES[(start + offset) % PRESET_MODES.length];
+      specs.push({ seed: masterSeed, mode });
     }
   }
   return specs;
-}
-
-function toScoreCandidate(tokens: ThemeTokens): PaletteCandidate {
-  return {
-    bg: tokens.bg,
-    card: tokens.card,
-    text: tokens.text,
-    textMuted: tokens.textMuted,
-    primary: tokens.primary,
-    secondary: tokens.secondary,
-    accent: tokens.accent,
-    good: tokens.good,
-    bad: tokens.bad,
-  };
 }
 
 function overrideLocksPrimary(overridePalette?: string[]): boolean {
@@ -1181,52 +1173,58 @@ function finishPalettePair(
     darkFirst
   );
 
-  let light = applyAdjustments(base.light, brightnessLevel, contrastLevel, saturationLevel);
-  let dark = applyAdjustments(base.dark, dBri, dCon, dSat);
-
-  const splitDelta =
-    Math.abs(saturationLevel - dSat) +
-    Math.abs(contrastLevel - dCon) +
-    Math.abs(brightnessLevel - dBri);
-  const parityStrength = Math.max(0.35, 1 - splitDelta / 18);
-
-  if (darkFirst) {
-    light = enforceCompanionParity(dark, light, { strength: parityStrength });
-  } else {
-    dark = enforceCompanionParity(light, dark, { strength: parityStrength });
-  }
-
   const importedSlots = parseImageOverrides(overridePalette);
-  if (Object.keys(importedSlots).length > 0) {
-    const importSourceSide = imageImportSourceSide ?? (darkFirst ? 'dark' : 'light');
-    if (importSourceSide === 'dark') {
-      dark = deriveThemeFromImportedSlots(dark, importedSlots);
-      light = enforceCompanionParity(dark, light, { strength: parityStrength });
-    } else {
-      light = deriveThemeFromImportedSlots(light, importedSlots);
-      dark = enforceCompanionParity(light, dark, { strength: parityStrength });
-    }
-  } else {
-    const contrastIntensity = Math.max(Math.abs(contrastLevel), Math.abs(dCon));
-    const balanceGate = Math.max(0, contrastIntensity - 2) / 3;
-    const balanceStrength = parityStrength * Math.max(0, Math.min(1, balanceGate));
-    if (balanceStrength > 0.01) {
-      const balanced = harmonizeSemanticContrastBetweenModes(
-        light,
-        dark,
-        balanceStrength,
-        Math.max(contrastLevel, dCon)
-      );
-      light = balanced.light;
-      dark = balanced.dark;
-    }
-  }
-
-  const importedSide = Object.keys(importedSlots).length > 0
+  const importedSide = Object.keys(importedSlots).length
     ? (imageImportSourceSide ?? (darkFirst ? 'dark' : 'light'))
     : undefined;
-  light = clampChromaticToneBands(light, contrastLevel, importedSide === 'light' ? importedSlots : {});
-  dark = clampChromaticToneBands(dark, dCon, importedSide === 'dark' ? importedSlots : {});
+
+  // Balance each side against a companion at its own settings. This keeps
+  // split edits independent and makes equal levels identical to shared mode.
+  function finish(sat: number, con: number, bri: number) {
+    let light = applyAdjustments(base.light, bri, con, sat);
+    let dark = applyAdjustments(base.dark, bri, con, sat);
+
+    if (darkFirst) {
+      light = enforceCompanionParity(dark, light);
+    } else {
+      dark = enforceCompanionParity(light, dark);
+    }
+
+    if (importedSide) {
+      if (importedSide === 'dark') {
+        dark = deriveThemeFromImportedSlots(dark, importedSlots);
+        light = enforceCompanionParity(dark, light);
+      } else {
+        light = deriveThemeFromImportedSlots(light, importedSlots);
+        dark = enforceCompanionParity(light, dark);
+      }
+    } else {
+      const contrastIntensity = Math.abs(con);
+      const balanceGate = Math.max(0, contrastIntensity - 2) / 3;
+      const balanceStrength = Math.max(0, Math.min(1, balanceGate));
+      if (balanceStrength > 0.01) {
+        const balanced = harmonizeSemanticContrastBetweenModes(
+          light,
+          dark,
+          balanceStrength,
+          con
+        );
+        light = balanced.light;
+        dark = balanced.dark;
+      }
+    }
+
+    light = clampChromaticToneBands(light, con, importedSide === 'light' ? importedSlots : {});
+    dark = clampChromaticToneBands(dark, con, importedSide === 'dark' ? importedSlots : {});
+
+    return { light, dark };
+  }
+
+  const pair = finish(saturationLevel, contrastLevel, brightnessLevel);
+  const light = pair.light;
+  const dark = dSat === saturationLevel && dCon === contrastLevel && dBri === brightnessLevel
+    ? pair.dark
+    : finish(dSat, dCon, dBri).dark;
 
   return {
     light,
@@ -1253,11 +1251,12 @@ export function generateTheme(
   const dCon = darkContrastLevel ?? contrastLevel;
   const dBri = darkBrightnessLevel ?? brightnessLevel;
 
-  const masterSeed = seedColor || mintSeedHex();
+  const preset = presetFor(mode);
+  const masterSeed = seedColor || preset?.colors[0] || mintSeedHex();
   const resolvedHarmony = mode === 'image' ? 'analogous' : resolveHarmonyMode(mode, masterSeed);
   const filledSlots = overridePalette?.filter((color) => Boolean(color && color.trim())).length ?? 0;
   const shouldSearch =
-    !seedColor &&
+    !seedColor && !preset &&
     filledSlots < 3 &&
     !overrideLocksPrimary(overridePalette) &&
     mode !== 'image';
@@ -1283,8 +1282,8 @@ export function generateTheme(
     built.push({ ...finished, seed: candidate.seed, mode: finished.mode });
     scored.push(
       evaluateDualPalette(
-        toScoreCandidate(finished.light),
-        toScoreCandidate(finished.dark),
+        finished.light,
+        finished.dark,
         toOklch(candidate.seed).H,
         finished.mode
       )

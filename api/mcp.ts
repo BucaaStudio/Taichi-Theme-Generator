@@ -1,8 +1,10 @@
+import { designPresets } from '../utils/harmonies.js';
+import { privateReview } from './utils/private-review.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { generateTheme } from '../utils/colorUtils.js';
+import { generateWithControls } from '../utils/themeControls.js';
 import type { GenerationMode } from '../types.js';
 import { rateLimit } from './utils/rate-limit.js';
 import { buildThemeExport, VALID_EXPORT_FORMATS } from './utils/theme-export.js';
@@ -22,7 +24,7 @@ import { buildThemeFromIntent, normalizeThemeRequest, type ThemePromptImage } fr
 
 const STYLES = [
   'random', 'monochrome', 'analogous', 'complementary', 'split-complementary',
-  'triadic', 'tetradic', 'compound', 'triadic-split',
+  'triadic', 'tetradic', 'compound', 'triadic-split', ...Object.keys(designPresets),
 ] as const;
 
 const level = z.number().min(-5).max(5);
@@ -73,31 +75,9 @@ function buildServer(): McpServer {
       },
     },
     async (args) => {
-      const {
-        style, baseColor, saturationLevel, contrastLevel, brightnessLevel,
-        darkFirst, splitAdjustments,
-      } = args;
+      const result = generateWithControls(args.style as GenerationMode, args.baseColor, args);
 
-      const lightSat = splitAdjustments ? (args.lightSaturationLevel ?? saturationLevel) : saturationLevel;
-      const lightCon = splitAdjustments ? (args.lightContrastLevel ?? contrastLevel) : contrastLevel;
-      const lightBri = splitAdjustments ? (args.lightBrightnessLevel ?? brightnessLevel) : brightnessLevel;
-      const darkSat = splitAdjustments ? (args.darkSaturationLevel ?? saturationLevel) : saturationLevel;
-      const darkCon = splitAdjustments ? (args.darkContrastLevel ?? contrastLevel) : contrastLevel;
-      const darkBri = splitAdjustments ? (args.darkBrightnessLevel ?? brightnessLevel) : brightnessLevel;
-
-      const result = generateTheme(
-        style as GenerationMode,
-        baseColor,
-        lightSat,
-        lightCon,
-        lightBri,
-        undefined,
-        darkFirst,
-        darkSat,
-        darkCon,
-        darkBri
-      );
-
+      await privateReview(result);
       const structured = {
         light: result.light as unknown as Record<string, string>,
         dark: result.dark as unknown as Record<string, string>,
@@ -149,6 +129,7 @@ function buildServer(): McpServer {
       }
       const intent = await interpretThemePrompt('error' in parsed ? '' : parsed.prompt, image);
       const result = buildThemeFromIntent(intent);
+      await privateReview(result);
       const structured = {
         light: result.light as unknown as Record<string, string>,
         dark: result.dark as unknown as Record<string, string>,

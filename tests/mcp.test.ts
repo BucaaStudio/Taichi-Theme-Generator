@@ -1,3 +1,4 @@
+import { generateWithControls } from '../utils/themeControls';
 /**
  * MCP endpoint tests
  *
@@ -91,6 +92,32 @@ describe('MCP endpoint (/api/mcp)', () => {
       expect(tool.description.length).toBeGreaterThan(0);
       expect(tool.inputSchema.type).toBe('object');
     }
+  });
+
+  it.each(['garnet', 'pulse', 'coast', 'grove', 'dusk', 'marine'] as const)(
+    'matches the UI and replays the %s preset', async style => {
+      const payload = await rpc('tools/call', { name: 'generate_theme', arguments: { style } });
+      const ui = generateWithControls(style, undefined, {});
+      expect(payload.result.structuredContent).toEqual({
+        style, seed: ui.seed, light: ui.light, dark: ui.dark,
+      });
+      expect(generateWithControls(style, ui.seed, {})).toEqual(ui);
+    }
+  );
+
+  it.each([true, false])('isolates split controls with darkFirst=%s', async darkFirst => {
+    const seed = '#008899';
+    const options = { darkFirst, splitAdjustments: true, brightnessLevel: 2,
+      lightContrastLevel: 5, darkSaturationLevel: -4 };
+    const payload = await rpc('tools/call', {
+      name: 'generate_theme', arguments: { style: 'triadic', baseColor: seed, ...options },
+    });
+    const ui = generateWithControls('triadic', seed, options);
+    expect(payload.result.structuredContent).toMatchObject({ light: ui.light, dark: ui.dark });
+    expect(ui.light).toEqual(generateWithControls('triadic', seed,
+      { darkFirst, brightnessLevel: 2, contrastLevel: 5 }).light);
+    expect(ui.dark).toEqual(generateWithControls('triadic', seed,
+      { darkFirst, brightnessLevel: 2, saturationLevel: -4 }).dark);
   });
 
   it('generates a seeded theme with all 20 tokens per mode', async () => {

@@ -19,6 +19,7 @@ interface PromptBarProps {
   onChange: (value: string) => void;
   onImageChange: (image: string | null) => void;
   onError: (message: string) => void;
+  onRandomize: () => void;
   onSubmit: (prompt?: string) => void;
 }
 
@@ -37,6 +38,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onChange,
   onImageChange,
   onError,
+  onRandomize,
   onSubmit,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -113,6 +115,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
           )}
           <input
             type="text"
+            autoFocus
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229 || image || event.currentTarget.value.trim()) return;
+              event.preventDefault();
+              if (!event.repeat) onRandomize();
+            }}
             value={value}
             onChange={(event) => onChange(event.target.value)}
             placeholder={
@@ -126,7 +135,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
             }
             disabled={busy}
             maxLength={400}
-            autoFocus
             className="flex-1 min-w-0 bg-transparent text-base py-1.5 focus:outline-none disabled:opacity-60"
             aria-label="Describe a color theme"
           />

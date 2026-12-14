@@ -1,5 +1,7 @@
+import { designPresets, presetFor } from '../utils/harmonies.js';
+import { privateReview } from './utils/private-review.js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { generateTheme as sharedGenerateTheme } from '../utils/colorUtils.js';
+import { generateWithControls } from '../utils/themeControls.js';
 import type { GenerationMode } from '../types.js';
 
 /**
@@ -102,7 +104,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const validStyles = [
       'monochrome', 'analogous', 'complementary', 'split-complementary',
-      'triadic', 'tetradic', 'compound', 'triadic-split', 'random'
+      'triadic', 'tetradic', 'compound', 'triadic-split', 'random', ...Object.keys(designPresets)
     ];
 
     if (!validStyles.includes(mode)) {
@@ -152,19 +154,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const result = sharedGenerateTheme(
-      mode as GenerationMode,
-      baseColor,
-      splitAdjustments ? lightSaturation : saturation,
-      splitAdjustments ? lightContrast : contrast,
-      splitAdjustments ? lightBrightness : brightness,
-      undefined,
-      darkFirst,
-      splitAdjustments ? darkSaturation : saturation,
-      splitAdjustments ? darkContrast : contrast,
-      splitAdjustments ? darkBrightness : brightness
-    );
+    const result = generateWithControls(mode as GenerationMode, baseColor, {
+      darkFirst, splitAdjustments,
+      saturationLevel: saturation, contrastLevel: contrast, brightnessLevel: brightness,
+      lightSaturationLevel: lightSaturation, lightContrastLevel: lightContrast, lightBrightnessLevel: lightBrightness,
+      darkSaturationLevel: darkSaturation, darkContrastLevel: darkContrast, darkBrightnessLevel: darkBrightness,
+    });
 
+    await privateReview(result);
     return res.status(200).json({
       success: true,
       light: result.light,
@@ -214,5 +211,5 @@ function getPhilosophy(style: string): string {
     'triadic-split': 'A wide, dynamic palette for complex design systems.',
     'random': 'Embracing spontaneity and the natural flow of creative energy.'
   };
-  return philosophies[style] || philosophies.random;
+  return presetFor(style)?.name || philosophies[style] || philosophies.random;
 }

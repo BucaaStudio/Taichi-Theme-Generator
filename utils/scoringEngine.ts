@@ -5,7 +5,10 @@
 
 import { toOklch, deltaE, hueDifference, isInSRGBGamut } from './oklch.js';
 import { contrastRatio, getContrastHeadroom } from './contrast.js';
-import type { GenerationMode } from '../types.js';
+import type { GenerationMode, ThemeTokens } from '../types.js';
+
+import { HARMONY_HUE_OFFSETS } from './harmonies.js';
+export { HARMONY_HUE_OFFSETS };
 
 const SCORE_WEIGHTS = {
   contrastHeadroom: 2.0,
@@ -13,17 +16,6 @@ const SCORE_WEIGHTS = {
   chromaBalance: 1.2,
   uiUsability: 1.8,
   aestheticBias: 1.0,
-};
-
-export const HARMONY_HUE_OFFSETS: Record<string, number[]> = {
-  monochrome: [0, 0, 0, 0, 0],
-  analogous: [0, 30, -30, 15, -15],
-  complementary: [0, 180, 30, 210, -30],
-  'split-complementary': [0, 150, 210, 30, 180],
-  triadic: [0, 120, 240, 60, 180],
-  tetradic: [0, 90, 180, 270, 45],
-  compound: [0, 165, 180, 195, 30],
-  'triadic-split': [0, 120, 150, 240, 270],
 };
 
 export const THRESHOLDS = {
@@ -41,17 +33,9 @@ export interface RejectReason {
   severity: 'critical' | 'major';
 }
 
-export interface PaletteCandidate {
-  bg: string;
-  card: string;
-  text: string;
-  textMuted: string;
-  primary: string;
-  secondary: string;
-  accent: string;
-  good: string;
-  bad: string;
-}
+export type PaletteCandidate = Pick<ThemeTokens,
+  'bg' | 'card' | 'text' | 'textMuted' | 'primary' | 'secondary' | 'accent' | 'good' | 'warn' | 'bad'
+>;
 
 export interface ScoreBreakdown {
   contrastHeadroom: number;
@@ -150,15 +134,6 @@ function expectedHue(baseHue: number, offset: number): number {
   return (baseHue + offset + 360) % 360;
 }
 
-function mudPenalty(color: { L: number; C: number; H: number }): number {
-  const midL = color.L > 0.38 && color.L < 0.64;
-  const midC = color.C > 0.03 && color.C < 0.11;
-  const yellowGreen = color.H >= 70 && color.H <= 130;
-  const brown = color.H >= 28 && color.H <= 70;
-  if (midL && midC && (yellowGreen || brown)) return 4;
-  return 0;
-}
-
 export function scorePalette(
   palette: PaletteCandidate,
   baseHue: number,
@@ -169,7 +144,6 @@ export function scorePalette(
   const accentOklch = toOklch(palette.accent);
   const goodOklch = toOklch(palette.good);
   const badOklch = toOklch(palette.bad);
-  const bgOklch = toOklch(palette.bg);
 
   const textBgHeadroom = getContrastHeadroom(palette.text, palette.bg);
   const textCardHeadroom = getContrastHeadroom(palette.text, palette.card);
@@ -181,31 +155,21 @@ export function scorePalette(
   const accentErr = hueDifference(accentOklch.H, expectedHue(baseHue, offsets[2]));
   const harmonyConsistency = Math.max(0, 10 - (primaryErr + secondaryErr + accentErr) / 18);
 
-  const chromas = [primaryOklch.C, secondaryOklch.C, accentOklch.C];
-  const avgChroma = chromas.reduce((a, b) => a + b, 0) / chromas.length;
-  const chromaVariance = chromas.reduce((sum, c) => sum + Math.pow(c - avgChroma, 2), 0) / chromas.length;
-  const chromaBalance = 10 - Math.min(10, chromaVariance * 1000);
+  const brand = [primaryOklch, secondaryOklch, accentOklch];
+  const states = [goodOklch, toOklch(palette.warn), badOklch];
+  // Reward a clear focal color without requiring equal saturation or
+  // excluding earthy hues. Lightness can carry a low-chroma composition.
+  const chromas = brand.map(c => c.C);
+  const peak = Math.max(...chromas);
+  const chromaBalance = Math.min(10, (peak - Math.min(...chromas)) * 140);
+  const tones = brand.map(c => c.L);
+  const toneSpread = Math.max(...tones) - Math.min(...tones);
+  const aestheticBias = Math.min(5, toneSpread * 38) + Math.min(5, peak * 45);
 
-  const pairs = [
-    [primaryOklch, secondaryOklch],
-    [primaryOklch, accentOklch],
-    [secondaryOklch, accentOklch],
-    [primaryOklch, goodOklch],
-    [primaryOklch, badOklch],
-    [goodOklch, badOklch],
-  ] as const;
-  const minDelta = Math.min(...pairs.map(([a, b]) => deltaE(a, b)));
-  const distinctiveness = Math.min(10, minDelta * 40);
-
-  const primaryProminence = primaryOklch.C > 0.1 ? 5 : primaryOklch.C * 50;
-  const mutedRatio = contrastRatio(palette.textMuted, palette.bg);
-  const mutedBalance = mutedRatio >= 3 && mutedRatio < 7 ? 5 : 2;
-  const uiUsability = Math.min(10, (primaryProminence + mutedBalance) * 0.5 + distinctiveness * 0.5);
-
-  const goodLightness = bgOklch.L > 0.9 || bgOklch.L < 0.15 ? 8 : 5;
-  const goodSaturation = primaryOklch.C > 0.05 && primaryOklch.C < 0.25 ? 5 : 2;
-  const mud = mudPenalty(primaryOklch) + mudPenalty(secondaryOklch) + mudPenalty(accentOklch);
-  const aestheticBias = Math.max(0, goodLightness + goodSaturation - mud);
+  const brandGap = Math.min(deltaE(primaryOklch, secondaryOklch),
+    deltaE(primaryOklch, accentOklch), deltaE(secondaryOklch, accentOklch));
+  const statusGap = Math.min(...brand.flatMap(b => states.map(s => deltaE(b, s))));
+  const uiUsability = Math.min(5, brandGap * 42) + Math.min(5, statusGap * 60);
 
   const total =
     contrastHeadroom * SCORE_WEIGHTS.contrastHeadroom +

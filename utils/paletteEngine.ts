@@ -1,3 +1,4 @@
+import { HARMONY_HUE_OFFSETS, presetFor } from './harmonies.js';
 /**
  * Palette Intelligence Engine
  * Main color generation pipeline using OKLCH
@@ -17,7 +18,6 @@ import {
   toHex,
   clampToSRGBGamut,
   hueDifference,
-  generateScale,
 } from './oklch.js';
 import { selectForeground, selectForegroundHex, contrastRatio, adjustForContrast } from './contrast.js';
 import { evaluateDualPalette } from './scoringEngine.js';
@@ -99,10 +99,6 @@ export function surfaceHueFromWarmth(baseHue: number, warmth: number): number {
   return mixHue(baseHue, target, Math.min(1, Math.abs(warmth) * 1.6));
 }
 
-function isNarrowHarmony(mode: GenerationMode): boolean {
-  return mode === 'monochrome' || mode === 'analogous';
-}
-
 export function resolveHarmonyMode(mode: GenerationMode, seed: string): GenerationMode {
   if (mode === 'random') {
     return new SeededRandom(`${seed}:harmony`).pick(RANDOM_HARMONIES);
@@ -111,22 +107,6 @@ export function resolveHarmonyMode(mode: GenerationMode, seed: string): Generati
 }
 
 // --- Harmony Modes ---
-
-interface HarmonyConfig {
-  offsets: number[];
-  chromaVariance: number;
-}
-
-const HARMONY_MODES: Record<string, HarmonyConfig> = {
-  monochrome: { offsets: [0, 0, 0, 0, 0], chromaVariance: 0.3 },
-  analogous: { offsets: [0, 30, -30, 15, -15], chromaVariance: 0.15 },
-  complementary: { offsets: [0, 180, 30, 210, -30], chromaVariance: 0.2 },
-  'split-complementary': { offsets: [0, 150, 210, 30, 180], chromaVariance: 0.2 },
-  triadic: { offsets: [0, 120, 240, 60, 180], chromaVariance: 0.15 },
-  tetradic: { offsets: [0, 90, 180, 270, 45], chromaVariance: 0.2 },
-  compound: { offsets: [0, 165, 180, 195, 30], chromaVariance: 0.25 },
-  'triadic-split': { offsets: [0, 120, 150, 240, 270], chromaVariance: 0.2 },
-};
 
 function normalizeOverridePalette(overridePalette?: string[]): Array<string | null> | null {
   if (!overridePalette || (overridePalette.length !== 5 && overridePalette.length !== 10)) return null;
@@ -208,8 +188,8 @@ function createGenerationPlan(
     : toOklch(resolvedSeed).H;
 
   const harmonyMode = resolveHarmonyMode(mode, resolvedSeed);
-  const harmony = HARMONY_MODES[harmonyMode] || HARMONY_MODES.analogous;
-  const hues = harmony.offsets.map((offset) => (baseHue + offset + 360) % 360);
+  const harmony = HARMONY_HUE_OFFSETS[harmonyMode] || HARMONY_HUE_OFFSETS.analogous;
+  const hues = harmony.map((offset) => (baseHue + offset + 360) % 360);
   applyOverrideHues(hues, normalizedOverrides);
 
   return {
@@ -274,7 +254,7 @@ function buildNeutralFoundation(
   // Saturation level affects the chroma/tint of neutral colors
   // (-5 to 5): negative = more neutral, positive = more tinted.
   // A small warmth-driven base tint keeps surfaces from reading as dead gray.
-  const chromaMod = 0.0025 + Math.abs(warmth) * 0.005 + Math.max(0, saturationLevel * 0.003);
+  const chromaMod = 0.007 + Math.abs(warmth) * 0.012 + Math.max(0, saturationLevel * 0.003);
   const surfaceHue = surfaceHueFromWarmth(baseHue, warmth);
   
   // Apply brightness to lightness targets
@@ -296,11 +276,6 @@ function buildNeutralFoundation(
 }
 
 // --- Candidate Generation ---
-
-interface ColorCandidate {
-  color: OklchColor;
-  score: number;
-}
 
 /**
  * Build a vivid, hue-balanced color for a semantic role.
@@ -339,68 +314,37 @@ function buildRoleColor(
 
 // --- Primary & Accent Construction ---
 
-interface BrandColors {
-  primary: OklchColor;
-  primaryScale: Map<number, OklchColor>;
-  secondary: OklchColor;
-  accent: OklchColor;
-}
-
 function ensureSurfaceContrast(color: OklchColor, bg: OklchColor, minRatio: number): OklchColor {
   if (contrastRatio(toHex(color), toHex(bg)) >= minRatio) return color;
   return adjustForContrast(color, bg, minRatio);
 }
 
+// Give roles different values as well as hues. With three equal-value colors,
+// even a complementary scheme can lose its hierarchy at small button sizes.
 function constructBrandColors(
-  hues: number[],
-  bg: OklchColor,
-  saturationLevel: number,
-  brightnessLevel: number,
-  contrastLevel: number,
-  occupancyBias: number = 0
-): BrandColors {
-  // Brightness affects base lightness of all brand colors
-  const baseL = 0.52 + brightnessLevel * 0.025;
-
-  // Saturation maps to gamut occupancy so vividness reads the same at every hue
-  const satNormalized = (saturationLevel + 5) / 10; // 0 to 1, 0.5 at defaults
-  const occ = Math.max(0.45, Math.min(0.95, 0.2 + satNormalized + occupancyBias));
-
-  // Contrast affects the lightness difference between colors
-  const contrastMod = contrastLevel * 0.02;
-
-  const primaryL = Math.max(0.35, Math.min(0.70, baseL - contrastMod));
-  const adjustedPrimary = ensureSurfaceContrast(
-    buildRoleColor(hues[0], primaryL, [0.44, 0.62], occ, 0.20),
-    bg,
-    3
-  );
-
-  // Generate scale for primary
-  const primaryScale = generateScale(adjustedPrimary);
-
-  // Secondary - softer occupancy, slightly lighter
-  const secondaryL = Math.max(0.40, Math.min(0.75, baseL + 0.08));
-  const adjustedSecondary = ensureSurfaceContrast(
-    buildRoleColor(hues[1], secondaryL, [0.48, 0.68], occ * 0.74, 0.15),
-    bg,
-    3
-  );
-
-  // Accent - most vivid of the three
-  const accentL = Math.max(0.45, Math.min(0.72, baseL + 0.05));
-  const adjustedAccent = ensureSurfaceContrast(
-    buildRoleColor(hues[2], accentL, [0.46, 0.66], Math.min(0.95, occ * 1.12), 0.22),
-    bg,
-    3
-  );
-
-  return {
-    primary: adjustedPrimary,
-    primaryScale,
-    secondary: adjustedSecondary,
-    accent: adjustedAccent,
-  };
+  mode: GenerationMode, hues: number[], bg: OklchColor, dark: boolean,
+  saturation: number, brightness: number, contrast: number, bias: number
+) {
+  const preset = presetFor(mode);
+  const lift = brightness * 0.025;
+  const occ = Math.max(0.45, Math.min(0.95, 0.71 + saturation * 0.09 + bias));
+  function role(index: number, tone: number, occupancy: number, cap: number) {
+    const H = hues[index];
+    const source = preset && toOklch(preset.colors[index]);
+    // Keep the source's value and chroma where usable, even when rotating
+    // its hue intervals around a custom seed. Compress into the dark UI range.
+    const target = source ? (dark ? 0.48 + source.L * 0.34 : source.L) : tone;
+    const L = Math.max(dark ? 0.55 : 0.33, Math.min(dark ? 0.79 : 0.62, target + lift));
+    const limit = maxGamutChromaAt(L, H);
+    const C = source
+      ? Math.min(limit * 0.94, source.C * (1 + saturation * 0.12))
+      : Math.min(limit * occupancy, cap);
+    return ensureSurfaceContrast(clampToSRGBGamut({ L, C, H }), bg, 3);
+  }
+  const primary = role(0, dark ? 0.66 : 0.48 - contrast * 0.02, occ, 0.2);
+  const secondary = role(1, dark ? 0.56 : 0.55, occ * 0.56, primary.C * 0.68);
+  const accent = role(2, dark ? 0.76 : 0.61, Math.min(0.94, occ * 1.06), 0.18);
+  return { primary, secondary, accent };
 }
 
 // --- Status Colors ---
@@ -422,45 +366,29 @@ const STATUS_AMBER_HUE = 78;
 const STATUS_GREEN_RANGE = 12;
 const STATUS_RED_RANGE = 8;
 
-const normalizeHue = (hue: number) => ((hue % 360) + 360) % 360;
-
-const clampHueToBand = (hue: number, center: number, maxDelta: number) => {
-  const diff = ((hue - center + 540) % 360) - 180;
-  if (Math.abs(diff) <= maxDelta) {
-    return normalizeHue(hue);
+// Choose the most distinct conventional variant against all three brands.
+// Prefer the canonical hue when there is already ample separation.
+function resolveStatusHues(hues: number[]) {
+  function choose(center: number, radius: number) {
+    const clearance = (h: number) => Math.min(40, ...hues.slice(0, 3).map(b => hueDifference(h, b)));
+    return [center - radius, center + radius].reduce((best, h) =>
+      clearance(h) > clearance(best) ? h : best, center);
   }
-  return normalizeHue(center + Math.sign(diff) * maxDelta);
-};
-
-const resolveStatusHues = (hues: number[], _harmonyMode: GenerationMode) => {
-  let goodHue = hues[3] ?? hues[0];
-  let badHue = hues[4] ?? hues[1] ?? hues[0];
-
-  const goodToGreen = hueDifference(goodHue, STATUS_GREEN_HUE);
-  const badToGreen = hueDifference(badHue, STATUS_GREEN_HUE);
-  const goodToRed = hueDifference(goodHue, STATUS_RED_HUE);
-  const badToRed = hueDifference(badHue, STATUS_RED_HUE);
-
-  if (badToGreen < goodToGreen || goodToRed < badToRed) {
-    [goodHue, badHue] = [badHue, goodHue];
-  }
-
   return {
-    goodHue: clampHueToBand(goodHue, STATUS_GREEN_HUE, STATUS_GREEN_RANGE),
-    badHue: clampHueToBand(badHue, STATUS_RED_HUE, STATUS_RED_RANGE),
+    goodHue: choose(STATUS_GREEN_HUE, STATUS_GREEN_RANGE),
+    badHue: choose(STATUS_RED_HUE, STATUS_RED_RANGE),
+    warnHue: choose(STATUS_AMBER_HUE, 8),
   };
-};
+}
 
 function constructStatusColors(
   hues: number[],
   bg: OklchColor,
   saturationLevel: number,
   brightnessLevel: number,
-  occupancyBias: number = 0,
-  harmonyMode: GenerationMode = 'analogous'
+  occupancyBias: number = 0
 ): StatusColors {
-  const { goodHue, badHue } = resolveStatusHues(hues, harmonyMode);
-  const warnHue = STATUS_AMBER_HUE;
+  const { goodHue, badHue, warnHue } = resolveStatusHues(hues);
 
   // Saturation maps to gamut occupancy (see buildRoleColor)
   const satNormalized = (saturationLevel + 5) / 10; // 0 to 1
@@ -564,25 +492,25 @@ function deriveDarkMode(light: ThemeTokens, brightnessLevel: number = 0): ThemeT
   const lightWarn = toOklch(light.warn);
   
   // Neutral tokens with specific dark targets, adjusted by brightness
-  const darkBg = clampToSRGBGamut({ L: Math.max(0.16, Math.min(0.34, darkTargets.bg + brightnessMod)), C: lightBg.C * 0.5, H: lightBg.H });
-  const darkCard = clampToSRGBGamut({ L: Math.max(0.22, Math.min(0.40, darkTargets.card + brightnessMod)), C: lightCard.C * 0.5, H: lightCard.H });
-  const darkCard2 = clampToSRGBGamut({ L: Math.max(0.26, Math.min(0.46, darkTargets.card2 + brightnessMod)), C: lightCard2.C * 0.5, H: lightCard2.H });
+  const darkBg = clampToSRGBGamut({ L: Math.max(0.16, Math.min(0.34, darkTargets.bg + brightnessMod)), C: lightBg.C, H: lightBg.H });
+  const darkCard = clampToSRGBGamut({ L: Math.max(0.22, Math.min(0.40, darkTargets.card + brightnessMod)), C: lightCard.C, H: lightCard.H });
+  const darkCard2 = clampToSRGBGamut({ L: Math.max(0.26, Math.min(0.46, darkTargets.card2 + brightnessMod)), C: lightCard2.C, H: lightCard2.H });
   const darkText = clampToSRGBGamut({ L: darkTargets.text, C: lightText.C * 0.3, H: lightText.H });
   const darkTextMuted = clampToSRGBGamut({ L: darkTargets.textMuted, C: lightTextMuted.C * 0.3, H: lightTextMuted.H });
   const darkBorder = clampToSRGBGamut({ L: Math.max(0.24, Math.min(0.46, darkTargets.border + brightnessMod)), C: lightBorder.C * 0.5, H: lightBorder.H });
   
   // Brand + status colors preserve relative chroma headroom so light/dark feel matched.
-  const darkPrimary = deriveCompanionColor(lightPrimary, Math.min(0.65, lightPrimary.L + 0.1), {
+  const darkPrimary = deriveCompanionColor(lightPrimary, Math.max(0.59, Math.min(0.72, lightPrimary.L + 0.18)), {
     minChroma: 0.03,
     relativeBias: 1.0,
     maxChangeRatio: 0.18,
   });
-  const darkSecondary = deriveCompanionColor(lightSecondary, Math.min(0.60, lightSecondary.L + 0.05), {
+  const darkSecondary = deriveCompanionColor(lightSecondary, Math.max(0.55, Math.min(0.63, lightSecondary.L + 0.01)), {
     minChroma: 0.024,
     relativeBias: 1.0,
     maxChangeRatio: 0.2,
   });
-  const darkAccent = deriveCompanionColor(lightAccent, Math.min(0.70, lightAccent.L + 0.15), {
+  const darkAccent = deriveCompanionColor(lightAccent, Math.min(0.76, lightAccent.L + 0.15), {
     minChroma: 0.03,
     relativeBias: 1.0,
     maxChangeRatio: 0.2,
@@ -652,20 +580,20 @@ function deriveLightMode(dark: ThemeTokens): ThemeTokens {
   const darkWarn = toOklch(dark.warn);
   
   // Neutral tokens with specific light targets
-  const lightBg = clampToSRGBGamut({ L: lightTargets.bg, C: darkBg.C * 0.5, H: darkBg.H });
-  const lightCard = clampToSRGBGamut({ L: lightTargets.card, C: darkCard.C * 0.5, H: darkCard.H });
-  const lightCard2 = clampToSRGBGamut({ L: lightTargets.card2, C: darkCard2.C * 0.5, H: darkCard2.H });
+  const lightBg = clampToSRGBGamut({ L: lightTargets.bg, C: darkBg.C, H: darkBg.H });
+  const lightCard = clampToSRGBGamut({ L: lightTargets.card, C: darkCard.C, H: darkCard.H });
+  const lightCard2 = clampToSRGBGamut({ L: lightTargets.card2, C: darkCard2.C, H: darkCard2.H });
   const lightText = clampToSRGBGamut({ L: lightTargets.text, C: darkText.C * 0.3, H: darkText.H });
   const lightTextMuted = clampToSRGBGamut({ L: lightTargets.textMuted, C: darkTextMuted.C * 0.3, H: darkTextMuted.H });
   const lightBorder = clampToSRGBGamut({ L: lightTargets.border, C: darkBorder.C * 0.5, H: darkBorder.H });
   
   // Brand + status colors preserve relative chroma headroom so light/dark feel matched.
-  const lightPrimary = deriveCompanionColor(darkPrimary, Math.max(0.35, darkPrimary.L - 0.1), {
+  const lightPrimary = deriveCompanionColor(darkPrimary, Math.max(0.35, darkPrimary.L - 0.18), {
     minChroma: 0.03,
     relativeBias: 1.0,
     maxChangeRatio: 0.18,
   });
-  const lightSecondary = deriveCompanionColor(darkSecondary, Math.max(0.40, darkSecondary.L - 0.05), {
+  const lightSecondary = deriveCompanionColor(darkSecondary, Math.max(0.40, darkSecondary.L - 0.01), {
     minChroma: 0.024,
     relativeBias: 1.0,
     maxChangeRatio: 0.2,
@@ -747,10 +675,11 @@ export function generatePalette(
   const neutrals = buildNeutralFoundation(baseHue, warmth, contrastLevel, brightnessLevel, saturationLevel);
 
   // Step 2: Construct brand colors - applies saturation, brightness, contrast
-  const brand = constructBrandColors(hues, neutrals.bg, saturationLevel, brightnessLevel, contrastLevel, occupancy);
+  const brand = constructBrandColors(harmonyMode, hues, neutrals.bg, false,
+    saturationLevel, brightnessLevel, contrastLevel, occupancy);
 
   // Step 3: Construct status colors - applies saturation, brightness
-  const status = constructStatusColors(hues, neutrals.bg, saturationLevel, brightnessLevel, occupancy, harmonyMode);
+  const status = constructStatusColors(hues, neutrals.bg, saturationLevel, brightnessLevel, occupancy);
 
   if (ov.bg) neutrals.bg = toOklch(ov.bg);
   if (ov.card) {
@@ -807,34 +736,8 @@ export function generatePalette(
   // Step 5: Derive the other mode deterministically
   const dark = deriveDarkMode(light, brightnessLevel);
   
-  // Step 6: Score and validate
-  const scored = evaluateDualPalette(
-    {
-      bg: light.bg,
-      card: light.card,
-      text: light.text,
-      textMuted: light.textMuted,
-      primary: light.primary,
-      secondary: light.secondary,
-      accent: light.accent,
-      good: light.good,
-      bad: light.bad,
-    },
-    {
-      bg: dark.bg,
-      card: dark.card,
-      text: dark.text,
-      textMuted: dark.textMuted,
-      primary: dark.primary,
-      secondary: dark.secondary,
-      accent: dark.accent,
-      good: dark.good,
-      bad: dark.bad,
-    },
-    baseHue,
-    harmonyMode
-  );
-  
+  const scored = evaluateDualPalette(light, dark, baseHue, harmonyMode);
+
   return {
     light,
     dark,
@@ -865,7 +768,7 @@ export function generatePaletteDarkFirst(
   const brightnessMod = brightnessLevel * 0.015;
   const contrastMod = contrastLevel * 0.012;
   // Warmth-driven base tint keeps dark surfaces from reading as dead gray.
-  const chromaMod = 0.003 + Math.abs(warmth) * 0.006 + Math.max(0, saturationLevel * 0.003);
+  const chromaMod = 0.014 + Math.abs(warmth) * 0.024 + Math.max(0, saturationLevel * 0.003);
   const surfaceHue = surfaceHueFromWarmth(baseHue, warmth);
 
   // Build dark neutral foundation directly
@@ -878,23 +781,14 @@ export function generatePaletteDarkFirst(
     border: clampToSRGBGamut({ L: Math.min(0.40, darkTargets.border - brightnessMod * 0.2), C: chromaMod * 0.2, H: surfaceHue }),
   };
 
-  // Build brand colors for dark mode (higher lightness for visibility);
-  // saturation maps to gamut occupancy so vividness is hue-balanced.
-  const satNormalized = (saturationLevel + 5) / 10;
-  const occ = Math.max(0.45, Math.min(0.95, 0.17 + satNormalized * 0.94 + occupancy));
-  const baseL = 0.58 + brightnessLevel * 0.02;
-
-  const darkBrand = {
-    primary: ensureSurfaceContrast(buildRoleColor(hues[0], baseL, [0.52, 0.68], occ, 0.17), darkNeutrals.bg, 3),
-    secondary: ensureSurfaceContrast(buildRoleColor(hues[1], baseL - 0.05, [0.48, 0.64], occ * 0.74, 0.13), darkNeutrals.bg, 3),
-    accent: ensureSurfaceContrast(buildRoleColor(hues[2], baseL + 0.05, [0.54, 0.72], Math.min(0.92, occ * 1.1), 0.19), darkNeutrals.bg, 3),
-  };
+  const darkBrand = constructBrandColors(harmonyMode, hues, darkNeutrals.bg, true,
+    saturationLevel, brightnessLevel, contrastLevel, occupancy);
 
   // Status colors for dark
+  const satNormalized = (saturationLevel + 5) / 10;
   const statusOcc = Math.max(0.35, Math.min(0.95, 0.12 + satNormalized * 0.9 + occupancy));
   const statusL = 0.55 + brightnessLevel * 0.02;
-  const { goodHue, badHue } = resolveStatusHues(hues, harmonyMode);
-  const warnHue = STATUS_AMBER_HUE;
+  const { goodHue, badHue, warnHue } = resolveStatusHues(hues);
 
   const darkStatus = {
     good: ensureSurfaceContrast(buildRoleColor(goodHue, statusL, [0.50, 0.66], statusOcc, 0.15), darkNeutrals.bg, 3),
@@ -956,34 +850,8 @@ export function generatePaletteDarkFirst(
   // Derive light mode from dark
   const light = deriveLightMode(dark);
   
-  // Score based on both modes
-  const scored = evaluateDualPalette(
-    {
-      bg: light.bg,
-      card: light.card,
-      text: light.text,
-      textMuted: light.textMuted,
-      primary: light.primary,
-      secondary: light.secondary,
-      accent: light.accent,
-      good: light.good,
-      bad: light.bad,
-    },
-    {
-      bg: dark.bg,
-      card: dark.card,
-      text: dark.text,
-      textMuted: dark.textMuted,
-      primary: dark.primary,
-      secondary: dark.secondary,
-      accent: dark.accent,
-      good: dark.good,
-      bad: dark.bad,
-    },
-    baseHue,
-    harmonyMode
-  );
-  
+  const scored = evaluateDualPalette(light, dark, baseHue, harmonyMode);
+
   return {
     light,
     dark,

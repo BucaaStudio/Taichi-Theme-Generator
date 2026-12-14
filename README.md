@@ -38,7 +38,7 @@
   - The remaining 10 tokens are derived from those imported 10 for coherence
 - **History Management** - FIFO history with up to 20 saved themes
 - **Keyboard Shortcuts**
-  - `Space` - Generate new theme
+  - `Enter` - Randomize with an empty prompt, or submit prompt text or an attached image to AI
   - `Cmd/Ctrl + Z` - Undo
 - **Live Preview** - See your theme applied to real UI components instantly
 - **Export & Import** - Save themes as JSON files with your preferred color
@@ -110,7 +110,7 @@ npm run preview
    - **Roundness**: 0 (square) to 5 (fully rounded)
    - **Shadows**: 0 (flat) to 5 (floating)
    - **Gradients**: 0 (solid) to 2 (vivid)
-3. **Press Space** or click "Generate" to create a new theme, or use **Pick from
+3. **Press Enter** or click "Generate" to create a new theme, or use **Pick from
    Image** to replace the palette with extracted colors
 4. **View the preview** - See your theme applied to both light and dark modes
    side-by-side
@@ -154,10 +154,15 @@ npm run preview
 
 ## Color System
 
-**v26.2.1 - OKLCH Palette Intelligence Engine**
+**Surprise me** chooses coordinated saturation, contrast and brightness settings.
+Lock a control to keep its current value, or use the full −5 to +5 range manually.
+In Random mode the generator compares several variations of a hue with two
+modern preset compositions. It favors distinct tones and checks brand colors
+against success, warning and error colors in both modes.
 
-The generator now uses a perceptually-uniform OKLCH color space for all color
-computation, ensuring consistent and aesthetically pleasing palettes.
+For a repeatable result, keep the mode, seed, light/dark order and adjustment
+levels. The modern presets use the source swatches' lightness and chroma as
+well as their hue relationships, with adjustments for readable UI colors.
 
 ### Core Principles
 

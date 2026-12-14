@@ -1,3 +1,5 @@
+import { designPresets } from './utils/harmonies';
+import { generateWithControls, randomizeAdjustments, resolveLevels } from './utils/themeControls';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   Palette, RefreshCw, History, Upload, Image as ImageIcon, 
@@ -5,7 +7,7 @@ import {
   Moon, Sun, SlidersHorizontal, ChevronUp, ChevronDown, Shuffle, PanelTopClose, PanelTopOpen, X, Menu
 } from 'lucide-react';
 import { ThemeTokens, DualTheme, GenerationMode, ColorFormat, DesignOptions, LockedColors, LockedOptions } from './types';
-import { generateTheme, applyAdjustments, extractPaletteFromImage, formatColor, mergeLockedSlots } from './utils/colorUtils';
+import { applyAdjustments, extractPaletteFromImage, formatColor, mergeLockedSlots } from './utils/colorUtils';
 import { selectForegroundHex } from './utils/contrast';
 import PreviewSection from './components/PreviewSection';
 import PromptBar from './components/PromptBar';
@@ -80,6 +82,12 @@ const colorOptionsKey = (o: DesignOptions): string =>
     o.lightSaturationLevel, o.lightContrastLevel, o.lightBrightnessLevel,
     o.darkSaturationLevel, o.darkContrastLevel, o.darkBrightnessLevel,
   ].join('|');
+
+const debugEnabled = new URLSearchParams(window.location.search).get('debug') === 'true';
+const Inspector = import.meta.env.DEV && debugEnabled &&
+  ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+  ? React.lazy(() => import('./review/Inspector'))
+  : null;
 
 const App: React.FC = () => {
   const [history, setHistory] = useState<DualTheme[]>([]);
@@ -169,36 +177,7 @@ const App: React.FC = () => {
         next.darkFirst = Math.random() > 0.5;
       }
 
-      // Split mode itself is never randomized; it only changes via its toggle.
-      next.splitAdjustments = prev.splitAdjustments;
-
-      // Color adjustments: randomize per-mode or shared based on split state
-      if (prev.splitAdjustments) {
-        if (!lockedOptions.saturationLevel) {
-          next.lightSaturationLevel = Math.floor(Math.random() * 11) - 5;
-          next.darkSaturationLevel = Math.floor(Math.random() * 11) - 5;
-        }
-        if (!lockedOptions.brightnessLevel) {
-          next.lightBrightnessLevel = Math.floor(Math.random() * 11) - 5;
-          next.darkBrightnessLevel = Math.floor(Math.random() * 11) - 5;
-        }
-        if (!lockedOptions.contrastLevel) {
-          next.lightContrastLevel = Math.floor(Math.random() * 11) - 5;
-          next.darkContrastLevel = Math.floor(Math.random() * 11) - 5;
-        }
-      } else {
-        if (!lockedOptions.saturationLevel) {
-          next.saturationLevel = Math.floor(Math.random() * 11) - 5;
-        }
-        if (!lockedOptions.brightnessLevel) {
-          next.brightnessLevel = Math.floor(Math.random() * 11) - 5;
-        }
-        if (!lockedOptions.contrastLevel) {
-          next.contrastLevel = Math.floor(Math.random() * 11) - 5;
-        }
-      }
-      
-      return next;
+      return randomizeAdjustments(next, lockedOptions);
   }, [lockedOptions]);
 
   // Toggle lock on a design option
@@ -218,9 +197,14 @@ const App: React.FC = () => {
     if (urlSeed && urlMode) {
       setMode(urlMode);
       // Parse Design Options from URL
-      const sat = params.get('sat') ? parseInt(params.get('sat')!) : undefined;
-      const con = params.get('con') ? parseInt(params.get('con')!) : undefined;
-      const bri = params.get('bri') ? parseInt(params.get('bri')!) : undefined;
+      const readLevel = (key: string, fallback = 0) => {
+        const raw = params.get(key)?.trim();
+        const value = Number(raw);
+        return raw && Number.isFinite(value) ? Math.max(-5, Math.min(5, Math.round(value))) : fallback;
+      };
+      const sat = readLevel('sat');
+      const con = readLevel('con');
+      const bri = readLevel('bri');
       const bwRaw = params.get('bw') ? parseInt(params.get('bw')!) : undefined;
       const bw = bwRaw !== undefined ? Math.min(Math.max(bwRaw, 0), 2) : undefined;
       const sh = params.get('sh') ? parseInt(params.get('sh')!) : undefined;
@@ -233,12 +217,12 @@ const App: React.FC = () => {
 
       // Split adjustment params
       const split = params.get('split') === '1';
-      const lsat = params.get('lsat') ? parseInt(params.get('lsat')!) : 0;
-      const lcon = params.get('lcon') ? parseInt(params.get('lcon')!) : 0;
-      const lbri = params.get('lbri') ? parseInt(params.get('lbri')!) : 0;
-      const dsat = params.get('dsat') ? parseInt(params.get('dsat')!) : 0;
-      const dcon = params.get('dcon') ? parseInt(params.get('dcon')!) : 0;
-      const dbri = params.get('dbri') ? parseInt(params.get('dbri')!) : 0;
+      const lsat = readLevel('lsat', sat);
+      const lcon = readLevel('lcon', con);
+      const lbri = readLevel('lbri', bri);
+      const dsat = readLevel('dsat', sat);
+      const dcon = readLevel('dcon', con);
+      const dbri = readLevel('dbri', bri);
       const darkFirst = params.get('df') === '1';
 
       // Update options if present. Compute the merged object synchronously so
@@ -251,17 +235,17 @@ const App: React.FC = () => {
         shadowOpacity: so ?? designOptions.shadowOpacity,
         gradients: gradients ?? designOptions.gradients,
         radius: rd ?? designOptions.radius,
-        brightnessLevel: bri ?? designOptions.brightnessLevel,
-        contrastLevel: con ?? designOptions.contrastLevel,
-        saturationLevel: sat ?? designOptions.saturationLevel,
+        brightnessLevel: bri,
+        contrastLevel: con,
+        saturationLevel: sat,
         darkFirst,
         splitAdjustments: split,
-        lightBrightnessLevel: split ? lbri : (bri ?? designOptions.brightnessLevel),
-        lightContrastLevel: split ? lcon : (con ?? designOptions.contrastLevel),
-        lightSaturationLevel: split ? lsat : (sat ?? designOptions.saturationLevel),
-        darkBrightnessLevel: split ? dbri : (bri ?? designOptions.brightnessLevel),
-        darkContrastLevel: split ? dcon : (con ?? designOptions.contrastLevel),
-        darkSaturationLevel: split ? dsat : (sat ?? designOptions.saturationLevel),
+        lightBrightnessLevel: split ? lbri : bri,
+        lightContrastLevel: split ? lcon : con,
+        lightSaturationLevel: split ? lsat : sat,
+        darkBrightnessLevel: split ? dbri : bri,
+        darkContrastLevel: split ? dcon : con,
+        darkSaturationLevel: split ? dsat : sat,
       };
       setDesignOptions(mergedOptions);
       generateNewTheme(urlMode, urlSeed, undefined, undefined, mergedOptions, decodeAiBase(params.get('ai')) ?? undefined);
@@ -294,6 +278,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentTheme) return;
     const params = new URLSearchParams();
+    if (debugEnabled) params.set('debug', 'true');
     params.set('mode', currentTheme.mode);
     params.set('seed', currentTheme.seed);
     if (currentTheme.aiBase) params.set('ai', encodeAiBase(currentTheme.aiBase));
@@ -379,27 +364,6 @@ const App: React.FC = () => {
     // the new options directly, since the state update has not committed yet.
     const opts = overrideOptions ?? designOptions;
 
-    // Compute effective adjustment levels
-    // When split is on, use per-mode values; otherwise use shared values
-    let lightSat: number, lightCon: number, lightBri: number;
-    let darkSat: number, darkCon: number, darkBri: number;
-
-    if (opts.splitAdjustments) {
-      lightSat = opts.lightSaturationLevel;
-      lightCon = opts.lightContrastLevel;
-      lightBri = opts.lightBrightnessLevel;
-      darkSat = opts.darkSaturationLevel;
-      darkCon = opts.darkContrastLevel;
-      darkBri = opts.darkBrightnessLevel;
-    } else {
-      lightSat = opts.saturationLevel;
-      lightCon = opts.contrastLevel;
-      lightBri = opts.brightnessLevel;
-      darkSat = opts.saturationLevel;
-      darkCon = opts.contrastLevel;
-      darkBri = opts.brightnessLevel;
-    }
-
     // AI themes are authored token by token, so sliders adjust that base
     // instead of regenerating from a seed.
     const aiBase = genMode === 'ai' ? (overrideAiBase ?? currentTheme?.aiBase) : undefined;
@@ -424,25 +388,23 @@ const App: React.FC = () => {
     // Slider positions the AI chose describe its tokens, so only the distance
     // from them is applied.
     const level = (value: number, base = 0) => Math.max(-5, Math.min(5, value - base));
+    const levels = resolveLevels(opts);
     const aiLevels = aiBase?.levels;
     const aiDarkLevels = aiBase?.darkLevels ?? aiLevels;
     const { light, dark, seed: newSeed, mode: resolvedMode } = aiBase
       ? {
           light: applyAdjustments(
             aiBase.light,
-            level(lightBri, aiLevels?.brightness), level(lightCon, aiLevels?.contrast), level(lightSat, aiLevels?.saturation)
+            level(levels.light.brightness, aiLevels?.brightness), level(levels.light.contrast, aiLevels?.contrast), level(levels.light.saturation, aiLevels?.saturation)
           ),
           dark: applyAdjustments(
             aiBase.dark,
-            level(darkBri, aiDarkLevels?.brightness), level(darkCon, aiDarkLevels?.contrast), level(darkSat, aiDarkLevels?.saturation)
+            level(levels.dark.brightness, aiDarkLevels?.brightness), level(levels.dark.contrast, aiDarkLevels?.contrast), level(levels.dark.saturation, aiDarkLevels?.saturation)
           ),
           seed: aiBase.light.primary,
           mode: 'ai' as GenerationMode,
         }
-      : generateTheme(
-          genMode, seed, lightSat, lightCon, lightBri, effectiveOverridePalette, opts.darkFirst,
-          darkSat, darkCon, darkBri, effectiveImportSourceSide
-        );
+      : generateWithControls(genMode, seed, opts, effectiveOverridePalette, effectiveImportSourceSide);
 
     lastGeneratedOptionsRef.current = colorOptionsKey(opts);
     
@@ -542,27 +504,15 @@ const App: React.FC = () => {
     // would drop the edit. Re-base on what is on screen at the current slider
     // positions so the edit survives and sliders keep working from here.
     if (updatedTheme.mode === 'ai' && updatedTheme.aiBase) {
-      const split = designOptions.splitAdjustments;
+      const levels = resolveLevels(designOptions);
       updatedTheme.aiBase = {
         light: updatedTheme.light,
         dark: updatedTheme.dark,
-        levels: {
-          saturation: split ? designOptions.lightSaturationLevel : designOptions.saturationLevel,
-          contrast: split ? designOptions.lightContrastLevel : designOptions.contrastLevel,
-          brightness: split ? designOptions.lightBrightnessLevel : designOptions.brightnessLevel,
-        },
-        ...(split
-          ? {
-              darkLevels: {
-                saturation: designOptions.darkSaturationLevel,
-                contrast: designOptions.darkContrastLevel,
-                brightness: designOptions.darkBrightnessLevel,
-              },
-            }
-          : {}),
+        levels: levels.light,
+        darkLevels: levels.dark,
       };
     }
-    
+
     // Push modification to history
     // This allows Undo (Cmd+Z) to revert this change
     setHistory(prev => {
@@ -615,12 +565,9 @@ const App: React.FC = () => {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT');
 
-      if ((e.code === 'Space' || e.key === 'Enter') && !isEditable) {
+      if (e.key === 'Enter' && !isEditable && !e.defaultPrevented && !e.isComposing &&
+          !target?.closest('button, a, summary, form, [role="button"]')) {
         e.preventDefault();
-        // Blur any focused button so the browser focus ring disappears
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
         // Randomize unlocked design options and generate atomically
         randomizeAndGenerate(mode);
       }
@@ -658,11 +605,12 @@ const App: React.FC = () => {
 
   const handleModeChange = useCallback((nextMode: GenerationMode) => {
     setMode(nextMode);
+    if (nextMode !== 'image' && nextMode !== 'ai') generateNewTheme(nextMode);
     if (nextMode !== 'image') {
       setImageOverridePalette(null);
       setImageImportSourceSide(null);
     }
-  }, []);
+  }, [generateNewTheme]);
 
   const exportTheme = () => {
      if (!currentTheme) return;
@@ -997,7 +945,7 @@ const App: React.FC = () => {
                 </div>
                 <div className="pr-1.5 py-1">
                   <div className="text-[10px] font-bold px-1.5 py-0.5 rounded shadow-sm" style={{ backgroundColor: `${shellTheme.primaryFg}20` }}>
-                    Space
+                    Enter
                   </div>
                 </div>
               </button>
@@ -1011,6 +959,11 @@ const App: React.FC = () => {
                 style={{ ...inputStyle, outlineColor: shellTheme.primary }}
               >
                 <option value="random">Random</option>
+                <optgroup label="Modern palettes">
+                  {Object.entries(designPresets).map(([key, preset]) => (
+                    <option key={key} value={key}>{preset.name}</option>
+                  ))}
+                </optgroup>
                 <option value="monochrome">Monochrome</option>
                 <option value="analogous">Analogous</option>
                 <option value="complementary">Complementary</option>
@@ -1133,6 +1086,7 @@ const App: React.FC = () => {
             setPromptRationale(null);
           }}
           onError={setPromptError}
+          onRandomize={handleRandomize}
           onSubmit={handlePromptTheme}
         />
 
@@ -1152,6 +1106,11 @@ const App: React.FC = () => {
                 style={{ ...inputStyle, outlineColor: shellTheme.primary }}
               >
                 <option value="random">Random</option>
+                <optgroup label="Modern palettes">
+                  {Object.entries(designPresets).map(([key, preset]) => (
+                    <option key={key} value={key}>{preset.name}</option>
+                  ))}
+                </optgroup>
                 <option value="monochrome">Monochrome</option>
                 <option value="analogous">Analogous</option>
                 <option value="complementary">Complementary</option>
@@ -1415,217 +1374,52 @@ const App: React.FC = () => {
             <label className="text-xs font-bold uppercase tracking-wider opacity-70">Color Adjustments</label>
 
            {/* Shared sliders (when split is off) */}
-           {!designOptions.splitAdjustments && (
-             <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-4">
-               {/* Saturation */}
-               <div className="space-y-2 group/opt">
-                 <div className="flex justify-between items-center">
-                   <div className="flex items-center gap-1.5">
-                     <button
-                       onClick={() => toggleOptionLock('saturationLevel')}
-                       className={`p-0.5 rounded transition-all ${lockedOptions.saturationLevel ? 'opacity-100 text-t-primary' : 'opacity-0 group-hover/opt:opacity-60 hover:!opacity-100'}`}
-                       title={lockedOptions.saturationLevel ? 'Unlock' : 'Lock'}
-                     >
-                       {lockedOptions.saturationLevel ? <Lock size={10} /> : <Unlock size={10} />}
-                     </button>
-                     <label className="text-xs font-bold uppercase tracking-wider opacity-70">Saturation</label>
+           <div className={designOptions.splitAdjustments ? 'grid lg:grid-cols-2 gap-4' : ''}>
+             {(designOptions.splitAdjustments ? ['light', 'dark'] as const : ['shared'] as const).map(side => (
+               <div key={side} className={side === 'shared' ? '' : 'space-y-3 rounded-lg border p-3'}
+                 style={{ borderColor: shellTheme.border }}>
+                 {side !== 'shared' && (
+                   <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider opacity-70">
+                     {side === 'light' ? <Sun size={13} /> : <Moon size={13} />}
+                     {side} mode
                    </div>
-                   <span className="text-xs font-mono opacity-50">{designOptions.saturationLevel > 0 ? '+' : ''}{designOptions.saturationLevel}</span>
-                 </div>
-                 <input
-                   type="range" min="-5" max="5" step="1"
-                   value={designOptions.saturationLevel}
-                   onChange={(e) => updateOption('saturationLevel', parseInt(e.target.value))}
-                   className="w-full h-1.5 rounded-lg cursor-pointer"
-                   style={{ color: shellTheme.primary }}
-                 />
-                 <div className="flex justify-between text-[10px] opacity-40 px-0.5">
-                   <span>Muted</span><span>Vivid</span>
+                 )}
+                 <div className="grid gap-4 sm:grid-cols-3">
+                   {([
+                     ['Saturation', 'saturationLevel', 'Muted', 'Vivid'],
+                     ['Brightness', 'brightnessLevel', 'Dark', 'Bright'],
+                     ['Contrast', 'contrastLevel', 'Soft', 'Max'],
+                   ] as const).map(([label, sharedKey, low, high]) => {
+                     const key = side === 'shared' ? sharedKey : `${side}${label}Level` as const;
+                     const value = designOptions[key];
+                     const locked = lockedOptions[sharedKey];
+                     const action = locked ? 'Unlock' : 'Lock';
+                     return (
+                       <div key={key} className="min-w-0 space-y-1.5">
+                         <div className="flex items-center gap-1 text-[11px]">
+                           <button onClick={() => toggleOptionLock(sharedKey)}
+                             aria-pressed={!!locked}
+                             title={`${action} ${label.toLowerCase()} for both modes when randomizing`}
+                             className={locked ? 'text-t-primary' : 'opacity-50 hover:opacity-100'}>
+                             {locked ? <Lock size={12} /> : <Unlock size={12} />}
+                           </button>
+                           <label htmlFor={key} className="font-bold uppercase tracking-wide opacity-70">{label}</label>
+                           <output htmlFor={key} className="ml-auto font-mono">{value > 0 ? '+' : ''}{value}</output>
+                         </div>
+                         <input id={key} aria-label={side === 'shared' ? label : `${side} ${label}`}
+                           type="range" min="-5" max="5" step="1" value={value}
+                           onChange={e => updateOption(key, e.target.valueAsNumber)}
+                           className="w-full h-1.5 rounded-lg cursor-pointer" style={{ color: shellTheme.primary }} />
+                         <div className="flex justify-between text-[10px] opacity-60">
+                           <span>{low}</span><span>{high}</span>
+                         </div>
+                       </div>
+                     );
+                   })}
                  </div>
                </div>
-
-               {/* Brightness */}
-               <div className="space-y-2 group/opt">
-                 <div className="flex justify-between items-center">
-                   <div className="flex items-center gap-1.5">
-                     <button
-                       onClick={() => toggleOptionLock('brightnessLevel')}
-                       className={`p-0.5 rounded transition-all ${lockedOptions.brightnessLevel ? 'opacity-100 text-t-primary' : 'opacity-0 group-hover/opt:opacity-60 hover:!opacity-100'}`}
-                       title={lockedOptions.brightnessLevel ? 'Unlock' : 'Lock'}
-                 >
-                   {lockedOptions.brightnessLevel ? <Lock size={10} /> : <Unlock size={10} />}
-                     </button>
-                     <label className="text-xs font-bold uppercase tracking-wider opacity-70">Brightness</label>
-                   </div>
-                   <span className="text-xs font-mono opacity-50">{designOptions.brightnessLevel > 0 ? '+' : ''}{designOptions.brightnessLevel}</span>
-                 </div>
-                 <input
-                   type="range" min="-5" max="5" step="1"
-                   value={designOptions.brightnessLevel}
-                   onChange={(e) => updateOption('brightnessLevel', parseInt(e.target.value))}
-                   className="w-full h-1.5 rounded-lg cursor-pointer"
-                   style={{ color: shellTheme.primary }}
-                 />
-                 <div className="flex justify-between text-[10px] opacity-40 px-0.5">
-                   <span>Dark</span><span>Bright</span>
-                 </div>
-               </div>
-
-               {/* Contrast */}
-               <div className="space-y-2 group/opt">
-                 <div className="flex justify-between items-center">
-                   <div className="flex items-center gap-1.5">
-                     <button
-                       onClick={() => toggleOptionLock('contrastLevel')}
-                       className={`p-0.5 rounded transition-all ${lockedOptions.contrastLevel ? 'opacity-100 text-t-primary' : 'opacity-0 group-hover/opt:opacity-60 hover:!opacity-100'}`}
-                       title={lockedOptions.contrastLevel ? 'Unlock' : 'Lock'}
-                     >
-                       {lockedOptions.contrastLevel ? <Lock size={10} /> : <Unlock size={10} />}
-                     </button>
-                     <label className="text-xs font-bold uppercase tracking-wider opacity-70">Contrast</label>
-                   </div>
-                   <span className="text-xs font-mono opacity-50">{designOptions.contrastLevel > 0 ? '+' : ''}{designOptions.contrastLevel}</span>
-                 </div>
-                 <input
-                   type="range" min="-5" max="5" step="1"
-                   value={designOptions.contrastLevel}
-                   onChange={(e) => updateOption('contrastLevel', parseInt(e.target.value))}
-                   className="w-full h-1.5 rounded-lg cursor-pointer"
-                   style={{ color: shellTheme.primary }}
-                 />
-                 <div className="flex justify-between text-[10px] opacity-40 px-0.5">
-                   <span>Soft</span><span>Max</span>
-                 </div>
-               </div>
-             </div>
-           )}
-
-           {/* Per-mode sliders (when split is on) */}
-           {designOptions.splitAdjustments && (
-             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-               {/* Light Mode Adjustments */}
-               <div className="space-y-3 p-3 rounded-lg border" style={{ borderColor: `${shellTheme.border}80`, backgroundColor: `${shellTheme.card}40` }}>
-                 <div className="flex items-center gap-1.5">
-                   <Sun size={13} className="opacity-70" />
-                   <span className="text-[11px] font-bold uppercase tracking-wider opacity-70">Light Mode</span>
-                 </div>
-                 <div className="grid grid-cols-3 gap-x-3 gap-y-3">
-                   {/* Light Saturation */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Saturation</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.lightSaturationLevel > 0 ? '+' : ''}{designOptions.lightSaturationLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.lightSaturationLevel}
-                       onChange={(e) => updateOption('lightSaturationLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Muted</span><span>Vivid</span>
-                     </div>
-                   </div>
-                   {/* Light Brightness */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Brightness</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.lightBrightnessLevel > 0 ? '+' : ''}{designOptions.lightBrightnessLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.lightBrightnessLevel}
-                       onChange={(e) => updateOption('lightBrightnessLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Dark</span><span>Bright</span>
-                     </div>
-                   </div>
-                   {/* Light Contrast */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Contrast</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.lightContrastLevel > 0 ? '+' : ''}{designOptions.lightContrastLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.lightContrastLevel}
-                       onChange={(e) => updateOption('lightContrastLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Soft</span><span>Max</span>
-                     </div>
-                   </div>
-                 </div>
-               </div>
-
-               {/* Dark Mode Adjustments */}
-               <div className="space-y-3 p-3 rounded-lg border" style={{ borderColor: `${shellTheme.border}80`, backgroundColor: `${shellTheme.card}40` }}>
-                 <div className="flex items-center gap-1.5">
-                   <Moon size={13} className="opacity-70" />
-                   <span className="text-[11px] font-bold uppercase tracking-wider opacity-70">Dark Mode</span>
-                 </div>
-                 <div className="grid grid-cols-3 gap-x-3 gap-y-3">
-                   {/* Dark Saturation */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Saturation</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.darkSaturationLevel > 0 ? '+' : ''}{designOptions.darkSaturationLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.darkSaturationLevel}
-                       onChange={(e) => updateOption('darkSaturationLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Muted</span><span>Vivid</span>
-                     </div>
-                   </div>
-                   {/* Dark Brightness */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Brightness</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.darkBrightnessLevel > 0 ? '+' : ''}{designOptions.darkBrightnessLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.darkBrightnessLevel}
-                       onChange={(e) => updateOption('darkBrightnessLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Dark</span><span>Bright</span>
-                     </div>
-                   </div>
-                   {/* Dark Contrast */}
-                   <div className="space-y-1.5 group/opt">
-                     <div className="flex justify-between items-center">
-                       <label className="text-[10px] font-bold uppercase tracking-wider opacity-60">Contrast</label>
-                       <span className="text-[10px] font-mono opacity-40">{designOptions.darkContrastLevel > 0 ? '+' : ''}{designOptions.darkContrastLevel}</span>
-                     </div>
-                     <input
-                       type="range" min="-5" max="5" step="1"
-                       value={designOptions.darkContrastLevel}
-                       onChange={(e) => updateOption('darkContrastLevel', parseInt(e.target.value))}
-                       className="w-full h-1.5 rounded-lg cursor-pointer"
-                       style={{ color: shellTheme.primary }}
-                     />
-                     <div className="flex justify-between text-[9px] opacity-30 px-0.5">
-                       <span>Soft</span><span>Max</span>
-                     </div>
-                   </div>
-                 </div>
-               </div>
-             </div>
-           )}
+             ))}
+           </div>
           </div>
 
           {/* Row 3: Toggles */}
@@ -1796,6 +1590,9 @@ const App: React.FC = () => {
         </div>
 
         </div>
+      {Inspector && (
+        <React.Suspense fallback={null}><Inspector theme={currentTheme} /></React.Suspense>
+      )}
       {/* Modals */}
       <ShareModal 
         isOpen={showShareModal} 

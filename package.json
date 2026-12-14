@@ -1,7 +1,7 @@
 {
   "name": "taichi-theme-generator",
   "private": true,
-  "version": "26.7.7",
+  "version": "26.7.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test": "jest tests",
     "test:manual": "node tests/manual-api-test.js",
-    "test:watch": "jest tests --watch"
+    "test:watch": "jest tests --watch",
+    "review": "vite --mode review --host 127.0.0.1 --port 5185 --strictPort",
+    "audit:palettes": "node review/audit.mjs"
   },
   "dependencies": {
     "@bucaastudio/versioned-footer": "^1.0.2",
